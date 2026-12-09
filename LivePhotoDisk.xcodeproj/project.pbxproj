@@ -10,6 +10,10 @@
 		A61000000000000000000001 /* LivePhotoDiskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62000000000000000000001 /* LivePhotoDiskApp.swift */; };
 		A61000000000000000000002 /* LivePhotoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62000000000000000000002 /* LivePhotoService.swift */; };
 		A61000000000000000000003 /* LiveArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62000000000000000000003 /* LiveArchive.swift */; };
+		A61000000000000000000004 /* Transfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62000000000000000000005 /* Transfer.swift */; };
+		A61000000000000000000005 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62000000000000000000006 /* AppModel.swift */; };
+		A61000000000000000000006 /* Thumbnails.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62000000000000000000007 /* Thumbnails.swift */; };
+		A61000000000000000000007 /* PreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62000000000000000000008 /* PreviewView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -17,6 +21,10 @@
 		A62000000000000000000002 /* LivePhotoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePhotoService.swift; sourceTree = "<group>"; };
 		A62000000000000000000003 /* LiveArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveArchive.swift; sourceTree = "<group>"; };
 		A62000000000000000000004 /* LivePhotoDisk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LivePhotoDisk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A62000000000000000000005 /* Transfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transfer.swift; sourceTree = "<group>"; };
+		A62000000000000000000006 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		A62000000000000000000007 /* Thumbnails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Thumbnails.swift; sourceTree = "<group>"; };
+		A62000000000000000000008 /* PreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -44,6 +52,10 @@
 				A62000000000000000000001 /* LivePhotoDiskApp.swift */,
 				A62000000000000000000002 /* LivePhotoService.swift */,
 				A62000000000000000000003 /* LiveArchive.swift */,
+				A62000000000000000000005 /* Transfer.swift */,
+				A62000000000000000000006 /* AppModel.swift */,
+				A62000000000000000000007 /* Thumbnails.swift */,
+				A62000000000000000000008 /* PreviewView.swift */,
 			);
 			path = LivePhotoDisk;
 			sourceTree = "<group>";
@@ -128,6 +140,10 @@
 				A61000000000000000000001 /* LivePhotoDiskApp.swift in Sources */,
 				A61000000000000000000002 /* LivePhotoService.swift in Sources */,
 				A61000000000000000000003 /* LiveArchive.swift in Sources */,
+				A61000000000000000000004 /* Transfer.swift in Sources */,
+				A61000000000000000000005 /* AppModel.swift in Sources */,
+				A61000000000000000000006 /* Thumbnails.swift in Sources */,
+				A61000000000000000000007 /* PreviewView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -166,8 +182,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Приложению нужен доступ, чтобы сохранять восстановленные Live Photo в медиатеку.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Приложению нужен доступ к медиатеке, чтобы экспортировать Live Photo и сохранять восстановленные снимки.";
+				INFOPLIST_KEY_CFBundleDisplayName = LiveBridge;
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "LiveBridge сохраняет восстановленные фото, Live Photo и видео в вашу медиатеку.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "LiveBridge читает ваши фото, Live Photo и видео, чтобы скопировать их на внешний диск, и сохраняет восстановленные.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 1.0;
@@ -186,8 +203,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Приложению нужен доступ, чтобы сохранять восстановленные Live Photo в медиатеку.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Приложению нужен доступ к медиатеке, чтобы экспортировать Live Photo и сохранять восстановленные снимки.";
+				INFOPLIST_KEY_CFBundleDisplayName = LiveBridge;
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "LiveBridge сохраняет восстановленные фото, Live Photo и видео в вашу медиатеку.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "LiveBridge читает ваши фото, Live Photo и видео, чтобы скопировать их на внешний диск, и сохраняет восстановленные.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 1.0;

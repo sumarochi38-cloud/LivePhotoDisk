@@ -3,232 +3,285 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main
-struct LivePhotoDiskApp: App {
+struct LiveBridgeApp: App {
     var body: some Scene {
-        WindowGroup { DiskView() }
+        WindowGroup { RootView() }
     }
 }
 
-@MainActor
-private struct DiskView: View {
-    private enum Mode: String, CaseIterable, Identifiable {
-        case backup = "На диск", restore = "В «Фото»"
-        var id: Self { self }
-    }
-
-    @State private var mode: Mode = .backup
-    @State private var items: [LibraryLivePhoto] = []
-    @State private var entries: [ArchiveEntry] = []
-    @State private var selection: Set<String> = []
-    @State private var folder: URL?
+private struct RootView: View {
+    @StateObject private var model = AppModel()
     @State private var folderPicker = false
-    @State private var busy = false
-    @State private var archiveReady = false
-    @State private var progress = ""
-    @State private var message = ""
-    @State private var showMessage = false
-    @State private var photoStatus = PHAuthorizationStatus.notDetermined
 
-    private var allowed: Bool { photoStatus == .authorized || photoStatus == .limited }
-    private var backedUp: Set<String> { Set(entries.map(\.assetIdentifier)) }
-    private var visibleIDs: [String] {
-        if mode == .restore { return entries.map(\.id) }
-        let saved = backedUp
-        return items.filter { !saved.contains($0.id) }.map(\.id)
-    }
+    private let columns = [GridItem(.adaptive(minimum: 96), spacing: 2)]
 
     var body: some View {
-        let savedIDs = backedUp
         NavigationStack {
-            List {
-                Section {
-                    Picker("Режим", selection: $mode) {
-                        ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(busy)
-                    Button {
-                        folderPicker = true
-                    } label: {
-                        Label(folder?.lastPathComponent ?? "Выбрать папку на диске", systemImage: "externaldrive")
-                    }
-                    .disabled(busy)
-                    if let folder {
-                        Text(folder.path(percentEncoded: false)).font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(2).truncationMode(.middle)
-                        Button("Перечитать копию") { scanArchive() }.disabled(busy)
-                    }
-                } footer: {
-                    Text("При восстановлении выбери ту же папку, куда была сделана копия.")
-                }
-
-                Section {
-                    Button(allowed ? "Обновить список из «Фото»" : "Разрешить доступ к «Фото»") {
-                        Task { await loadLibrary() }
-                    }
-                    .disabled(busy)
-                    if photoStatus == .limited {
-                        Text("Доступ ограничен: в списке только разрешённые снимки. Это можно изменить в настройках iPhone.")
-                            .font(.footnote)
-                    }
-                    if busy { ProgressView(progress) }
-                }
-
-                Section {
-                    if mode == .backup {
-                        if items.isEmpty { Text("Нет доступных Live Photos. Загрузите список из «Фото».").foregroundStyle(.secondary) }
-                        ForEach(items) { item in
-                            let archived = savedIDs.contains(item.id)
-                            let label: String = archived ? "Уже в копии" : "Live Photo"
-                            row(id: item.id, date: item.creationDate, label: label, locked: archived)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        if model.sections.isEmpty {
+                            Text(emptyText)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 40)
+                                .padding(.horizontal)
                         }
-                    } else {
-                        if entries.isEmpty { Text("В выбранной папке нет копий Live Photos.").foregroundStyle(.secondary) }
-                        ForEach(entries) { entry in
-                            row(id: entry.id, date: entry.creationDate, label: entry.photoURL.lastPathComponent)
+                        ForEach(model.sections) { section in
+                            Section {
+                                LazyVGrid(columns: columns, spacing: 2) {
+                                    ForEach(section.tiles) { tile in
+                                        TileView(model: model, tile: tile)
+                                    }
+                                }
+                            } header: {
+                                MonthHeader(model: model, section: section)
+                            }
                         }
+                    } header: {
+                        ControlsView(model: model, folderPicker: $folderPicker)
                     }
-                } header: {
-                    HStack {
-                        Text(mode == .backup ? "Live Photos на iPhone" : "Live Photos в копии")
-                        Spacer()
-                        Button(selection.isEmpty ? "Выбрать все" : "Снять выбор") {
-                            if selection.isEmpty { selection = Set(visibleIDs) }
-                            else { selection.removeAll() }
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(busy || visibleIDs.isEmpty)
-                    }
-                } footer: {
-                    if mode == .restore { Text("Повторное восстановление может создать дубликаты.") }
                 }
             }
-            .navigationTitle("Live Photo Disk")
-            .safeAreaInset(edge: .bottom) {
-                Button(mode == .backup ? "Скопировать: \(selection.count)" : "Восстановить: \(selection.count)") {
-                    Task { await run() }
+            .navigationTitle("LiveBridge by Snezh")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) { BottomBar(model: model) }
+            .task { await model.requestAccess() }
+            .fileImporter(isPresented: $folderPicker, allowedContentTypes: [.folder]) { result in
+                switch result {
+                case .success(let url): Task { await model.setFolder(url) }
+                case .failure(let error): model.report = Report(title: "LiveBridge", text: error.localizedDescription, canRetry: false)
+                }
+            }
+            .sheet(item: $model.preview) { target in
+                PreviewView(model: model, id: target.id)
+            }
+            .alert(item: $model.report) { report in
+                if report.canRetry {
+                    return Alert(title: Text(report.title), message: Text(report.text),
+                                 primaryButton: .default(Text("Повторить неудавшиеся")) { model.retryFailed() },
+                                 secondaryButton: .cancel(Text("Закрыть")))
+                }
+                return Alert(title: Text(report.title), message: Text(report.text), dismissButton: .default(Text("OK")))
+            }
+        }
+    }
+
+    private var emptyText: String {
+        if model.isLoading { return "Загрузка…" }
+        if !model.allowed { return "Нет доступа к «Фото». Разреши его в настройках iPhone." }
+        if model.mode == .restore {
+            return model.folder == nil ? "Выбери папку на диске, в которую ты копировал(а) раньше." : "В выбранной папке нет копий."
+        }
+        return "Нет подходящих элементов."
+    }
+}
+
+private struct ControlsView: View {
+    @ObservedObject var model: AppModel
+    @Binding var folderPicker: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Режим", selection: $model.mode) {
+                ForEach(AppModel.Mode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(model.isRunning)
+
+            Button { folderPicker = true } label: {
+                Label(model.folder?.lastPathComponent ?? "Выбрать папку на диске", systemImage: "externaldrive")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .disabled(model.isRunning)
+            if let folder = model.folder {
+                Text(folder.path(percentEncoded: false))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+
+            if model.mode == .backup {
+                Menu {
+                    ForEach(model.albums) { album in
+                        Button(album.title) { Task { await model.selectAlbum(album.id) } }
+                    }
+                } label: {
+                    Label(model.albums.first { $0.id == model.albumID }?.title ?? "Вся медиатека", systemImage: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .disabled(model.isRunning || model.albums.isEmpty)
+            }
+
+            Picker("Тип", selection: $model.filter) {
+                ForEach(MediaFilter.allCases) { filter in
+                    Text(title(for: filter)).tag(filter)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            HStack {
+                Text("Показано: \(model.visibleCount)").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Button("Выбрать все") { model.selectAllVisible() }
+                    .disabled(model.isRunning || model.visibleCount == 0)
+                Button("Снять") { model.clearSelection() }
+                    .disabled(model.isRunning || model.selection.isEmpty)
+                if model.mode == .restore {
+                    Button("Обновить") { Task { await model.scanArchive() } }
+                        .disabled(model.isRunning || model.folder == nil)
+                }
+            }
+            .font(.footnote)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func title(for filter: MediaFilter) -> String {
+        guard let kind = filter.kind else { return filter.rawValue }
+        return "\(filter.rawValue) \(model.kindCounts[kind] ?? 0)"
+    }
+}
+
+private struct MonthHeader: View {
+    @ObservedObject var model: AppModel
+    let section: MonthSection
+
+    var body: some View {
+        HStack {
+            Text(section.title).font(.subheadline.weight(.semibold))
+            Text("\(section.tiles.count)").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button(model.isMonthFullySelected(section) ? "Снять месяц" : "Выбрать месяц") {
+                model.toggleMonth(section)
+            }
+            .font(.footnote)
+            .disabled(model.isRunning)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+        .background(.regularMaterial)
+    }
+}
+
+private struct TileView: View {
+    @ObservedObject var model: AppModel
+    let tile: Tile
+    @State private var image: UIImage?
+
+    var body: some View {
+        let selected = model.selection.contains(tile.id)
+        Color.secondary.opacity(0.15)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                }
+            }
+            .clipped()
+            .overlay(alignment: .bottomLeading) { kindBadge }
+            .overlay(alignment: .topLeading) {
+                if let badge = tile.badge {
+                    Text(badge).font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(.black.opacity(0.6)).foregroundStyle(.white)
+                        .clipShape(Capsule()).padding(4)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if !tile.blocked {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .symbolRenderingMode(selected ? .multicolor : .monochrome)
+                        .foregroundStyle(selected ? Color.accentColor : Color.white)
+                        .shadow(radius: 2)
+                        .padding(4)
+                }
+            }
+            .overlay { if selected { Color.accentColor.opacity(0.25) } }
+            .opacity(tile.blocked ? 0.45 : 1)
+            .contentShape(Rectangle())
+            .onTapGesture { model.toggle(tile) }
+            .onLongPressGesture(minimumDuration: 0.35) { model.preview = PreviewTarget(id: tile.id) }
+            .accessibilityLabel(Text("\(tile.kind.title), \(tile.badge ?? "")"))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .task(id: tile.id) {
+                image = await model.thumbnail(for: tile.id, side: 120)
+            }
+    }
+
+    @ViewBuilder
+    private var kindBadge: some View {
+        switch tile.kind {
+        case .live:
+            Image(systemName: "livephoto").font(.caption2).foregroundStyle(.white).shadow(radius: 2).padding(4)
+        case .video:
+            HStack(spacing: 3) {
+                Image(systemName: "video.fill")
+                if tile.duration > 0 { Text(Format.clock(tile.duration)) }
+            }
+            .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white).shadow(radius: 2).padding(4)
+        case .photo:
+            EmptyView()
+        }
+    }
+}
+
+private struct BottomBar: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let run = model.run {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(run.title).font(.subheadline.weight(.semibold))
+                    Text(run.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    ProgressView(value: run.fraction)
+                    HStack {
+                        Text(progressText(run))
+                        Spacer()
+                        if run.speed > 0 { Text(Format.speed(run.speed)) }
+                    }
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    if let remaining = run.remaining {
+                        Text("Осталось примерно \(Format.duration(remaining))").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button(role: .destructive) { model.cancel() } label: {
+                    Text(run.cancelling ? "Останавливаем…" : "Отмена").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(run.cancelling)
+            } else {
+                if let summary = model.summary {
+                    Text(summary).font(.subheadline.weight(.medium))
+                }
+                if model.folder == nil {
+                    Text("Сначала выбери папку на диске").font(.caption).foregroundStyle(.secondary)
+                }
+                Button {
+                    model.start()
+                } label: {
+                    Text(model.mode == .backup ? "Скопировать на диск" : "Восстановить в «Фото»")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(busy || selection.isEmpty || !archiveReady || !allowed)
-                .frame(maxWidth: .infinity)
-                .padding(8)
-                .background(.regularMaterial)
-            }
-            .onChange(of: mode) { _, _ in selection.removeAll() }
-            .fileImporter(isPresented: $folderPicker, allowedContentTypes: [.folder]) { result in
-                do {
-                    folder = try result.get()
-                    scanArchive()
-                } catch { notify(error.localizedDescription) }
-            }
-            .alert("Live Photo Disk", isPresented: $showMessage) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(message) }
-        }
-    }
-
-    private func row(id: String, date: Date?, label: String, locked: Bool = false) -> some View {
-        Button {
-            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
-        } label: {
-            HStack {
-                Image(systemName: locked ? "checkmark.shield" : selection.contains(id) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(locked ? Color.secondary : Color.accentColor)
-                VStack(alignment: .leading) {
-                    if let date { Text(date.formatted(date: .abbreviated, time: .standard)) }
-                    Text(label).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(busy || locked)
-        .accessibilityAddTraits(selection.contains(id) ? .isSelected : [])
-    }
-
-    private func loadLibrary() async {
-        guard !busy else { return }
-        busy = true
-        progress = "Открываем медиатеку…"
-        defer { busy = false }
-        photoStatus = await LivePhotoService.authorization()
-        guard allowed else {
-            items = []
-            if mode == .backup { selection.removeAll() }
-            notify("Нет доступа к медиатеке. Разреши доступ к «Фото» для Live Photo Disk в настройках iPhone.")
-            return
-        }
-        if mode == .backup { selection.removeAll() }
-        items = LivePhotoService.libraryItems()
-    }
-
-    private func scanArchive() {
-        selection.removeAll()
-        archiveReady = false
-        entries = []
-        guard let folder else { return }
-        let access = folder.startAccessingSecurityScopedResource()
-        defer { if access { folder.stopAccessingSecurityScopedResource() } }
-        do {
-            entries = try LiveArchive(root: folder).entries()
-            archiveReady = true
-        } catch { notify("Не удалось прочитать папку. \(error.localizedDescription)") }
-    }
-
-    private func run() async {
-        guard !busy, allowed, archiveReady, let folder, !selection.isEmpty else { return }
-        busy = true
-        defer { busy = false }
-        let access = folder.startAccessingSecurityScopedResource()
-        defer { if access { folder.stopAccessingSecurityScopedResource() } }
-        let archive = LiveArchive(root: folder)
-        var succeeded = 0
-        var failed = 0
-        var firstError: String?
-        func record(_ error: Error) {
-            failed += 1
-            if firstError == nil { firstError = error.localizedDescription }
-        }
-        if mode == .backup {
-            // Re-read before writing; the disk might have been modified after it was selected.
-            do { entries = try archive.entries() }
-            catch {
-                archiveReady = false
-                notify("Не удалось прочитать папку. \(error.localizedDescription)")
-                return
-            }
-            var saved = backedUp
-            let selected = items.filter { selection.contains($0.id) && !saved.contains($0.id) }
-            for (index, item) in selected.enumerated() {
-                progress = "Копируем \(index + 1) из \(selected.count)…"
-                do {
-                    let entry = try await LivePhotoService.backup(item, to: archive)
-                    entries.append(entry)
-                    saved.insert(item.id)
-                    selection.remove(item.id)
-                    succeeded += 1
-                } catch { record(error) }
-            }
-            selection.subtract(saved)
-        } else {
-            let selected = entries.filter { selection.contains($0.id) }
-            for (index, entry) in selected.enumerated() {
-                progress = "Восстанавливаем \(index + 1) из \(selected.count)…"
-                do {
-                    try await LivePhotoService.restore(entry)
-                    selection.remove(entry.id)
-                    succeeded += 1
-                } catch { record(error) }
+                .disabled(!model.canStart)
             }
         }
-        let summary = "Готово: \(succeeded). Ошибок: \(failed)."
-        notify(firstError.map { summary + "\nПервая ошибка: " + $0 } ?? summary)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial)
     }
 
-    private func notify(_ text: String) {
-        message = text
-        showMessage = true
+    private func progressText(_ run: RunState) -> String {
+        if run.totalBytes > 0 {
+            return "\(Format.bytes(run.bytes)) из \(Format.bytes(run.totalBytes))"
+        }
+        return "\(Format.bytes(run.bytes))"
     }
 }

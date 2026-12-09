@@ -1,23 +1,43 @@
 import Foundation
 
+enum MediaKind: String, Codable, Sendable, CaseIterable {
+    case live, photo, video
+}
+
 struct ArchiveEntry: Identifiable, Sendable {
     let id: String
     let assetIdentifier: String
+    let kind: MediaKind
     let creationDate: Date?
-    let photoURL: URL
-    let videoURL: URL
+    /// The still image for `.live` and `.photo`, the movie for `.video`.
+    let primaryURL: URL
+    /// The paired movie of a `.live` item; nil for every other kind.
+    let pairedVideoURL: URL?
+    let byteSize: Int64
 }
 
 /// Stores an archive in a dedicated subfolder of the selected folder. Callers hold
 /// any required security-scoped access for the duration of a read or write.
+///
+/// Format version 1 (first app release) stored only Live Photos. Version 2 adds
+/// plain photos and videos. Both versions are readable; new items are written as 2.
 struct LiveArchive: Sendable {
     private static let folderName = "LivePhotoDisk Archive"
     private static let metadataName = "metadata.json"
-    private static let formatVersion = 1
+    private static let formatVersion = 2
     private let root: URL
 
     init(root: URL) {
         self.root = root
+    }
+
+    /// Free space on the volume holding the archive, when the system reports it.
+    func availableCapacity() -> Int64? {
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let values = try? root.resourceValues(forKeys: keys) else { return nil }
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 { return important }
+        if let plain = values.volumeAvailableCapacity { return Int64(plain) }
+        return nil
     }
 
     /// Reads only immediate UUID directories. An unreadable archive folder throws;
@@ -41,16 +61,19 @@ struct LiveArchive: Sendable {
         }
     }
 
-    /// The exporter writes only to the two provided URLs and closes both outputs
-    /// before returning. A successful export is then published as one directory.
+    /// The exporter writes only to the provided URLs (the second is nil unless the
+    /// item is a Live Photo) and closes all outputs before returning. A successful
+    /// export is then published as one directory.
     func write(
         assetIdentifier: String,
+        kind: MediaKind,
         creationDate: Date?,
-        photoFilename: String,
-        videoFilename: String,
-        export: (URL, URL) async throws -> Void
+        primaryFilename: String,
+        pairedFilename: String?,
+        export: (URL, URL?) async throws -> Void
     ) async throws -> ArchiveEntry {
-        try Self.validateFilenames(photoFilename, videoFilename)
+        guard (kind == .live) == (pairedFilename != nil) else { throw ArchiveError.invalidKind }
+        try Self.validateFilenames(primaryFilename, pairedFilename)
         try Task.checkCancellation()
         guard let folder = try archiveFolder(create: true) else { throw ArchiveError.invalidDirectory(root) }
         let fm = FileManager.default
@@ -71,16 +94,18 @@ struct LiveArchive: Sendable {
 
         let metadata = Metadata(
             version: Self.formatVersion, assetIdentifier: assetIdentifier, creationDate: creationDate,
-            photoFilename: photoFilename, videoFilename: videoFilename
+            kind: kind, primaryFilename: primaryFilename, pairedFilename: pairedFilename,
+            photoFilename: nil, videoFilename: nil
         )
-        let pending = metadata.entry(in: staging, id: id)
-        try await export(pending.photoURL, pending.videoURL)
+        let pendingPrimary = staging.appendingPathComponent(primaryFilename, isDirectory: false)
+        let pendingPaired = pairedFilename.map { staging.appendingPathComponent($0, isDirectory: false) }
+        try await export(pendingPrimary, pendingPaired)
         try Task.checkCancellation()
         try Self.requireDirectory(root)
         try Self.requireDirectory(folder)
         try Self.requireDirectory(staging)
-        try Self.requireNonemptyFile(pending.photoURL)
-        try Self.requireNonemptyFile(pending.videoURL)
+        var size = try Self.requireNonemptyFile(pendingPrimary)
+        if let pendingPaired { size += try Self.requireNonemptyFile(pendingPaired) }
 
         let data = try JSONEncoder().encode(metadata)
         try data.write(to: staging.appendingPathComponent(Self.metadataName), options: .withoutOverwriting)
@@ -92,7 +117,12 @@ struct LiveArchive: Sendable {
         // reports an existing destination as an error instead of replacing it.
         try fm.moveItem(at: staging, to: destination)
         published = true
-        return metadata.entry(in: destination, id: id)
+        return ArchiveEntry(
+            id: id, assetIdentifier: assetIdentifier, kind: kind, creationDate: creationDate,
+            primaryURL: destination.appendingPathComponent(primaryFilename, isDirectory: false),
+            pairedVideoURL: pairedFilename.map { destination.appendingPathComponent($0, isDirectory: false) },
+            byteSize: Int64(clamping: size)
+        )
     }
 
     private func archiveFolder(create: Bool) throws -> URL? {
@@ -120,19 +150,28 @@ struct LiveArchive: Sendable {
         let metadataURL = folder.appendingPathComponent(metadataName)
         try requireNonemptyFile(metadataURL)
         let metadata = try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: metadataURL))
-        guard metadata.version == formatVersion else { throw ArchiveError.unsupportedVersion }
-        try validateFilenames(metadata.photoFilename, metadata.videoFilename)
-        let entry = metadata.entry(in: folder, id: id)
-        try requireNonemptyFile(entry.photoURL)
-        try requireNonemptyFile(entry.videoURL)
-        return entry
+        let layout = try metadata.layout()
+        try validateFilenames(layout.primary, layout.paired)
+        let primaryURL = folder.appendingPathComponent(layout.primary, isDirectory: false)
+        var size = try requireNonemptyFile(primaryURL)
+        var pairedURL: URL?
+        if let paired = layout.paired {
+            let url = folder.appendingPathComponent(paired, isDirectory: false)
+            size += try requireNonemptyFile(url)
+            pairedURL = url
+        }
+        return ArchiveEntry(
+            id: id, assetIdentifier: metadata.assetIdentifier, kind: layout.kind,
+            creationDate: metadata.creationDate, primaryURL: primaryURL, pairedVideoURL: pairedURL,
+            byteSize: Int64(clamping: size)
+        )
     }
 
-    private static func validateFilenames(_ photo: String, _ video: String) throws {
+    private static func validateFilenames(_ primary: String, _ paired: String?) throws {
         // Single path components portable across Apple and common removable
         // drive filesystems; notably, backslash and colon are not allowed.
         let forbidden = CharacterSet(charactersIn: "/\\:<>\"|?*").union(.controlCharacters)
-        for name in [photo, video] {
+        for name in [primary] + (paired.map { [$0] } ?? []) {
             let stem = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first
             let device = stem.map { String($0).trimmingCharacters(in: .whitespaces).uppercased() } ?? ""
             let isDevice = ["CON", "PRN", "AUX", "NUL"].contains(device) ||
@@ -144,7 +183,7 @@ struct LiveArchive: Sendable {
                 throw ArchiveError.invalidFilename(name)
             }
         }
-        guard filenameKey(photo) != filenameKey(video) else { throw ArchiveError.duplicateFilenames }
+        if let paired, filenameKey(primary) == filenameKey(paired) { throw ArchiveError.duplicateFilenames }
     }
 
     private static func filenameKey(_ name: String) -> String {
@@ -168,27 +207,46 @@ struct LiveArchive: Sendable {
         }
     }
 
-    private static func requireNonemptyFile(_ url: URL) throws {
+    @discardableResult
+    private static func requireNonemptyFile(_ url: URL) throws -> UInt64 {
         let attributes = try attributesIfPresent(at: url)
         guard attributes?[.type] as? FileAttributeType == .typeRegular,
               let size = attributes?[.size] as? NSNumber, size.uint64Value > 0 else {
             throw ArchiveError.invalidFile(url)
         }
+        return size.uint64Value
+    }
+
+    private struct Layout {
+        let kind: MediaKind
+        let primary: String
+        let paired: String?
     }
 
     private struct Metadata: Codable {
         let version: Int
         let assetIdentifier: String
         let creationDate: Date?
-        let photoFilename: String
-        let videoFilename: String
+        // Version 2.
+        let kind: MediaKind?
+        let primaryFilename: String?
+        let pairedFilename: String?
+        // Version 1: always a Live Photo.
+        let photoFilename: String?
+        let videoFilename: String?
 
-        func entry(in folder: URL, id: String) -> ArchiveEntry {
-            ArchiveEntry(
-                id: id, assetIdentifier: assetIdentifier, creationDate: creationDate,
-                photoURL: folder.appendingPathComponent(photoFilename, isDirectory: false),
-                videoURL: folder.appendingPathComponent(videoFilename, isDirectory: false)
-            )
+        func layout() throws -> Layout {
+            switch version {
+            case 1:
+                guard let photo = photoFilename, let video = videoFilename else { throw ArchiveError.invalidMetadata }
+                return Layout(kind: .live, primary: photo, paired: video)
+            case 2:
+                guard let kind, let primary = primaryFilename else { throw ArchiveError.invalidMetadata }
+                guard (kind == .live) == (pairedFilename != nil) else { throw ArchiveError.invalidMetadata }
+                return Layout(kind: kind, primary: primary, paired: pairedFilename)
+            default:
+                throw ArchiveError.unsupportedVersion
+            }
         }
     }
 
@@ -199,6 +257,8 @@ struct LiveArchive: Sendable {
         case invalidFile(URL)
         case destinationExists(URL)
         case unsupportedVersion
+        case invalidMetadata
+        case invalidKind
 
         var errorDescription: String? {
             switch self {
@@ -208,6 +268,8 @@ struct LiveArchive: Sendable {
             case .invalidFile(let url): return "Expected a nonempty regular file at \(url.path)."
             case .destinationExists(let url): return "An archive item already exists at \(url.path)."
             case .unsupportedVersion: return "Unsupported archive metadata version."
+            case .invalidMetadata: return "Archive metadata is incomplete."
+            case .invalidKind: return "A paired video is required for Live Photos, and only for them."
             }
         }
     }
