@@ -1,0 +1,45 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Archive smoke test
+        run: |
+          swiftc -swift-version 5 -parse-as-library LivePhotoDisk/LiveArchive.swift Tests/ArchiveSmoke.swift -o archive-smoke
+          ./archive-smoke
+
+      - name: Build for device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project LivePhotoDisk.xcodeproj -scheme LivePhotoDisk \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee build.log
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/LivePhotoDisk.app Payload/
+          zip -qry LivePhotoDisk.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LivePhotoDisk-ipa
+          path: LivePhotoDisk.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
